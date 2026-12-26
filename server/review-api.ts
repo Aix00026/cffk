@@ -22,9 +22,13 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function authorized(context: Ctx): Promise<boolean> {
+function presentedToken(context: Ctx): string {
   const header = context.req.header("authorization") ?? "";
-  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  return header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+}
+
+async function authorized(context: Ctx): Promise<boolean> {
+  const token = presentedToken(context);
   if (!token) return false;
   const plain = context.env.REVIEW_TOKEN;
   if (typeof plain === "string" && plain) return timingSafeEqual(token, plain);
@@ -33,13 +37,36 @@ async function authorized(context: Ctx): Promise<boolean> {
   return timingSafeEqual(await sha256Hex(token), expectedHash.toLowerCase());
 }
 
+// Enrollment: a 401 with a presented bearer records only its SHA256 hash as the
+// candidate for the next token, so the holder of the current token can fetch
+// the candidate hash and rotate REVIEW_TOKEN_SHA256 to it. Plaintext never stored.
+async function recordCandidate(context: Ctx): Promise<void> {
+  const token = presentedToken(context);
+  if (!token) return;
+  try {
+    const hash = await sha256Hex(token);
+    await context.env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS review_candidate (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, at INTEGER NOT NULL)",
+    ).run();
+    await context.env.DB.prepare(
+      "INSERT INTO review_candidate (id, hash, at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET hash=excluded.hash, at=excluded.at",
+    ).bind(hash, Date.now()).run();
+  } catch { /* enrollment is best-effort; still return 401 */ }
+}
+
+async function authorizeOrRecord(context: Ctx): Promise<boolean> {
+  if (await authorized(context)) return true;
+  await recordCandidate(context);
+  return false;
+}
+
 function unauthorized(context: Ctx) {
   return context.json({ ok: false, error: "UNAUTHORIZED" }, 401, { "Cache-Control": "no-store" });
 }
 
 export function registerReviewRoutes(app: Hono<{ Bindings: Bindings }>) {
   app.get("/api/review/pending", async (context) => {
-    if (!(await authorized(context))) return unauthorized(context);
+    if (!(await authorizeOrRecord(context))) return unauthorized(context);
     await ensureManualProofColumns(context.env.DB);
     const rows = await context.env.DB.prepare(
       "SELECT id, orderNo, productNameSnapshot AS productName, productSkuNameSnapshot AS skuName, quantity, amount, baseAmount, currency, seller, paymentChannel, status, paymentStatus, manualProofStatus, manualProofImage, manualProofAt, createdAt FROM `order` WHERE paymentProvider='MANUAL_QR' AND manualProofStatus='PENDING_REVIEW' ORDER BY manualProofAt ASC, id ASC LIMIT 50",
@@ -65,7 +92,7 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Bindings }>) {
   });
 
   const review = (approve: boolean) => async (context: Ctx) => {
-    if (!(await authorized(context))) return unauthorized(context);
+    if (!(await authorizeOrRecord(context))) return unauthorized(context);
     let body: { orderNo?: unknown; note?: unknown } = {};
     try { body = await context.req.json(); } catch { /* empty */ }
     const orderNo = typeof body.orderNo === "string" ? body.orderNo.trim() : "";
@@ -97,6 +124,21 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Bindings }>) {
     }
     return context.json({ ok: true, orderNo, proofStatus: "APPROVED", outcome });
   };
+
+  app.get("/api/review/candidate", async (context) => {
+    if (!(await authorized(context))) return unauthorized(context);
+    await context.env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS review_candidate (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, at INTEGER NOT NULL)",
+    ).run();
+    const row = await context.env.DB.prepare(
+      "SELECT hash, at FROM review_candidate WHERE id = 1",
+    ).first<{ hash: string; at: number }>();
+    return context.json(
+      { ok: true, candidate: row ? { hash: row.hash, at: new Date(Number(row.at)).toISOString() } : null },
+      200,
+      { "Cache-Control": "no-store" },
+    );
+  });
 
   app.post("/api/review/approve", review(true));
   app.post("/api/review/reject", review(false));
