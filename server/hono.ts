@@ -79,7 +79,7 @@ function getApp() {
     await ensureSellerColumn(context.env.DB);
     // 商品说明文案修正（幂等）：手动扫码付款已上线
     await context.env.DB.prepare(
-      "UPDATE product_v2 SET description = REPLACE(description, '支付开通中。', '微信/支付宝扫码付款，备注订单号，上传付款截图，审核通过自动发卡。'), translationsJson = REPLACE(translationsJson, '支付开通中。', '微信/支付宝扫码付款，备注订单号，上传付款截图，审核通过自动发卡。') WHERE description LIKE '%支付开通中%' OR translationsJson LIKE '%支付开通中%'",
+      "UPDATE product_v2 SET description = REPLACE(description, '支付开通中。', '微信/支付宝扫码付款，备注订单号，上传付款截图，审核通过自动发卡。'), purchaseNote = REPLACE(purchaseNote, '支付开通中。', '微信/支付宝扫码付款，备注订单号，上传付款截图，审核通过自动发卡。'), popupNotice = REPLACE(popupNotice, '支付开通中。', '微信/支付宝扫码付款，备注订单号，上传付款截图，审核通过自动发卡。'), manualDeliveryHint = REPLACE(manualDeliveryHint, '支付开通中。', '微信/支付宝扫码付款，备注订单号，上传付款截图，审核通过自动发卡。'), translationsJson = REPLACE(translationsJson, '支付开通中。', '微信/支付宝扫码付款，备注订单号，上传付款截图，审核通过自动发卡。') WHERE description LIKE '%支付开通中%' OR purchaseNote LIKE '%支付开通中%' OR popupNotice LIKE '%支付开通中%' OR manualDeliveryHint LIKE '%支付开通中%' OR translationsJson LIKE '%支付开通中%'",
     ).run();
     const rows = await context.env.DB.prepare(
       "SELECT seller, COUNT(*) AS orders, SUM(CASE WHEN paymentStatus='PAID' THEN 1 ELSE 0 END) AS paidOrders, SUM(CASE WHEN paymentStatus='PAID' THEN baseAmount ELSE 0 END) AS paidMinor FROM `order` WHERE seller IN ('Aix','Bix','Cix','Dix','Eix') GROUP BY seller",
