@@ -24,12 +24,15 @@ import { createSupplierOrder } from "@/server/supplier/purchase";
 import { processSupplierOrder } from "@/server/supplier/process";
 import { assertSupplierSkuOrderable } from "@/server/supplier/eligibility";
 import { ensureSellerColumn, normalizeSeller } from "@/lib/seller";
+import { ensureManualProofColumns } from "@/lib/manual-proof";
+import { paymentProvider } from "@/database/drizzle/schema";
+import { parseManualQrConfig } from "@/lib/config-schemas";
 
 
 const DELIVERY_LEASE_MS = 5 * 60 * 1000;
 
 type ContactType = "EMAIL" | "QQ" | "TELEGRAM" | "OTHER";
-type PaymentProvider = "ALIPAY" | "EPAY" | "BEPUSDT" | "STRIPE" | "HASHPAY" | "PERPAY";
+type PaymentProvider = "ALIPAY" | "EPAY" | "BEPUSDT" | "STRIPE" | "HASHPAY" | "PERPAY" | "MANUAL_QR";
 
 export type CreateOrderInput = {
   productId: number;
@@ -183,7 +186,7 @@ export async function createOrder(database: D1Database, input: CreateOrderInput,
   const productNameSnapshot = localizeContentText(item.name, productTranslations, input.locale, "name") ?? item.name;
   const productSkuNameSnapshot = localizeContentText(sku.name, readContentTranslations(sku.translationsJson, SKU_TRANSLATION_FIELDS), input.locale, "name") ?? sku.name;
   const statements: D1PreparedStatement[] = [
-    database.prepare("INSERT INTO `order` (orderNo, ownerUserId, productId, productSkuId, productNameSnapshot, productSkuNameSnapshot, unitPrice, quantity, amount, currency, exchangeRate, baseAmount, contactType, contactValue, contactEmailNormalized, buyerNote, seller, customFieldsJson, paymentProviderId, paymentProviderNameSnapshot, locale, addressSnapshotJson, paymentProvider, paymentChannel, fulfillmentSourceSnapshot, deliveryTypeSnapshot, fixedDeliveryContentSnapshot, physicalStockReserved, discountCodeId, discountCodeStr, originalAmount, discountAmount, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, , ?)").bind(
+    database.prepare("INSERT INTO `order` (orderNo, ownerUserId, productId, productSkuId, productNameSnapshot, productSkuNameSnapshot, unitPrice, quantity, amount, currency, exchangeRate, baseAmount, contactType, contactValue, contactEmailNormalized, buyerNote, seller, customFieldsJson, paymentProviderId, paymentProviderNameSnapshot, locale, addressSnapshotJson, paymentProvider, paymentChannel, fulfillmentSourceSnapshot, deliveryTypeSnapshot, fixedDeliveryContentSnapshot, physicalStockReserved, discountCodeId, discountCodeStr, originalAmount, discountAmount, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(
       orderNo, ownerUserId, item.id, sku.id, productNameSnapshot, productSkuNameSnapshot, unitPrice, quantity, amount, currency, exchangeRate, baseAmount, input.contactType, contactValue,
       input.contactType === "EMAIL" ? normalizeOrderEmail(contactValue) : null, input.buyerNote?.trim() || null, normalizeSeller(input.seller),
       customFieldsSnapshotJson,
@@ -428,6 +431,7 @@ export type QueriedOrder = {
   exchangeRate: number;
   createdAt: Date;
   deliveries: string[];
+  manualPayment: { alipayQrUrl: string; wechatQrUrl: string; instructions: string; proofStatus: string | null; proofNote: string | null } | null;
 };
 
 export async function getOrderForQuery(database: D1Database, orderNo: string, ownerUserId: string | null, email?: string): Promise<QueriedOrder | null> {
@@ -444,10 +448,20 @@ export async function getOrderForQuery(database: D1Database, orderNo: string, ow
       ? eq(order.ownerUserId, ownerUserId)
       : null;
   if (!access) return null;
+  await ensureManualProofColumns(database);
   const db = createDrizzleDb(database);
-  const [record] = await db.select({ id: order.id, orderNo: order.orderNo, status: order.status, paymentStatus: order.paymentStatus, deliveryStatus: order.deliveryStatus, paymentProvider: order.paymentProvider, paymentChannel: order.paymentChannel, productName: order.productNameSnapshot, productSkuName: order.productSkuNameSnapshot, quantity: order.quantity, amount: order.amount, currency: order.currency, baseAmount: order.baseAmount, exchangeRate: order.exchangeRate, createdAt: order.createdAt }).from(order).where(and(eq(order.orderNo, normalizedOrderNo), access)).limit(1);
+  const [record] = await db.select({ id: order.id, orderNo: order.orderNo, status: order.status, paymentStatus: order.paymentStatus, deliveryStatus: order.deliveryStatus, paymentProvider: order.paymentProvider, paymentProviderId: order.paymentProviderId, paymentChannel: order.paymentChannel, manualProofStatus: order.manualProofStatus, manualProofNote: order.manualProofNote, productName: order.productNameSnapshot, productSkuName: order.productSkuNameSnapshot, quantity: order.quantity, amount: order.amount, currency: order.currency, baseAmount: order.baseAmount, exchangeRate: order.exchangeRate, createdAt: order.createdAt }).from(order).where(and(eq(order.orderNo, normalizedOrderNo), access)).limit(1);
   if (!record) return null;
   const currency = isCurrencyCode(record.currency) ? record.currency : BASE_CURRENCY;
+  let manualPayment: QueriedOrder["manualPayment"] = null;
+  if (record.paymentProvider === "MANUAL_QR") {
+    let qr = { alipayQrUrl: "", wechatQrUrl: "", instructions: "" };
+    if (record.paymentProviderId) {
+      const [providerRow] = await db.select({ configJson: paymentProvider.configJson }).from(paymentProvider).where(eq(paymentProvider.id, record.paymentProviderId)).limit(1);
+      if (providerRow) { try { const parsed = parseManualQrConfig(providerRow.configJson); qr = { alipayQrUrl: parsed.alipayQrUrl, wechatQrUrl: parsed.wechatQrUrl, instructions: parsed.instructions }; } catch { /* keep placeholders */ } }
+    }
+    manualPayment = { ...qr, proofStatus: record.manualProofStatus, proofNote: record.manualProofNote };
+  }
   const deliveries = await db.select({ contentSnapshot: orderDelivery.contentSnapshot }).from(orderDelivery).where(and(eq(orderDelivery.orderId, record.id), eq(orderDelivery.status, "SUCCESS"))).orderBy(asc(orderDelivery.id));
   return {
     orderNo: record.orderNo,
@@ -464,6 +478,7 @@ export async function getOrderForQuery(database: D1Database, orderNo: string, ow
     baseAmount: formatMinor(record.baseAmount, BASE_CURRENCY),
     exchangeRate: record.exchangeRate,
     createdAt: record.createdAt,
+    manualPayment,
     deliveries: deliveries.flatMap((item) => {
       if (!item.contentSnapshot) return [];
       try {
@@ -484,6 +499,7 @@ export async function closeExpiredPendingOrders(database: D1Database, cutoff: Da
     eq(order.status, "PENDING"),
     eq(order.paymentStatus, "UNPAID"),
     lt(order.createdAt, cutoff),
+    sql`${order.paymentProvider} != 'MANUAL_QR'`,
     or(sql`${order.paymentProvider} != 'ALIPAY'`, closeableAlipayOrderIds.length ? inArray(order.id, closeableAlipayOrderIds) : sql`0 = 1`),
   )).limit(limit);
   let closed = 0;

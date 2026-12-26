@@ -36,7 +36,8 @@ export type PaymentCreateInput = {
 };
 
 export type PaymentResult = {
-  mode: "redirect" | "qr";
+  mode: "redirect" | "qr" | "manual";
+  manual?: { alipayQrUrl: string; wechatQrUrl: string; instructions: string };
   url?: string;
   qrCode?: string;
   paymentOrderNo?: string;

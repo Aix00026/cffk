@@ -69,7 +69,15 @@ export type PerpayConfig = {
   returnUrl: string;
 };
 
-export type PaymentProviderConfig = AlipayConfig | EpayConfig | BepusdtConfig | StripeConfig | HashpayConfig | PerpayConfig;
+export type ManualQrConfig = {
+  schemaVersion: 1;
+  alipayQrUrl: string;
+  wechatQrUrl: string;
+  instructions: string;
+  returnUrl: string;
+};
+
+export type PaymentProviderConfig = AlipayConfig | EpayConfig | BepusdtConfig | StripeConfig | HashpayConfig | PerpayConfig | ManualQrConfig;
 
 export type EmailProviderConfig =
   | { kind: "smtp"; host: string; port: number; secure: boolean; username: string; password: string; authType?: "plain" | "login" | "cram-md5"; from: string; fromName?: string; replyTo?: string }
@@ -289,6 +297,25 @@ export function parsePerpayConfig(json: string): PerpayConfig {
     apiSecret: requirePerpaySecret(value.apiSecret, "apiSecret"),
     webhookSecret: requirePerpaySecret(value.webhookSecret, "webhookSecret"),
     notifyUrl: requirePaymentUrl(value.notifyUrl, "notifyUrl", true),
+    returnUrl: requirePaymentUrl(value.returnUrl, "returnUrl", true),
+  };
+}
+
+function optionalQrUrl(value: unknown, field: string) {
+  const text = optionalString(value);
+  if (!text) return "";
+  if (text.startsWith("/") && !text.startsWith("//")) return text;
+  return requireUrl(text, field);
+}
+
+export function parseManualQrConfig(json: string): ManualQrConfig {
+  const value = parseJsonObject(json, "ManualQr");
+  requireSchemaVersion(value, "schemaVersion");
+  return {
+    schemaVersion: 1,
+    alipayQrUrl: optionalQrUrl(value.alipayQrUrl, "alipayQrUrl"),
+    wechatQrUrl: optionalQrUrl(value.wechatQrUrl, "wechatQrUrl"),
+    instructions: optionalString(value.instructions),
     returnUrl: requirePaymentUrl(value.returnUrl, "returnUrl", true),
   };
 }

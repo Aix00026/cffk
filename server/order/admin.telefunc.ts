@@ -12,6 +12,7 @@ import type { AddressSnapshot } from "@/server/payment/types";
 import { closePendingOrder, deliverPaidOrder } from "./service";
 import { deleteClosedOrders } from "./delete";
 import { ensureSellerColumn, normalizeSeller, SELLERS } from "@/lib/seller";
+import { ensureManualProofColumns } from "@/lib/manual-proof";
 import { PaymentFlowService } from "@/server/payment/flow-service";
 import { paymentRepository } from "@/server/payment/repository";
 import { createSupplierOrder } from "@/server/supplier/purchase";
@@ -36,6 +37,7 @@ function parseAddressSnapshot(value: string | null): AddressSnapshot | null {
 async function internalOnGetAdminOrders(input?: { query?: string; status?: OrderStatus; deliveryStatus?: DeliveryStatus; seller?: string; startDate?: string; endDate?: string; page?: number; pageSize?: number }) {
   const { database, db } = requireAdmin();
   await ensureSellerColumn(database);
+  await ensureManualProofColumns(database);
   const page = Math.max(1, Math.floor(input?.page ?? 1));
   const pageSize = Math.min(100, Math.max(10, Math.floor(input?.pageSize ?? 20)));
   const conditions = [];
@@ -51,14 +53,15 @@ async function internalOnGetAdminOrders(input?: { query?: string; status?: Order
   }
   const where = conditions.length ? and(...conditions) : undefined;
   const [orders, totalRows] = await Promise.all([
-    db.select({ id: order.id, orderNo: order.orderNo, productName: order.productNameSnapshot, skuName: order.productSkuNameSnapshot, quantity: order.quantity, amount: order.amount, currency: order.currency, contactType: order.contactType, contactValue: order.contactValue, seller: order.seller, paymentProvider: order.paymentProvider, paymentProviderNameSnapshot: order.paymentProviderNameSnapshot, paymentChannel: order.paymentChannel, status: order.status, paymentStatus: order.paymentStatus, deliveryType: order.deliveryTypeSnapshot, deliveryStatus: order.deliveryStatus, createdAt: order.createdAt, paidAt: order.paidAt, deliveredAt: order.deliveredAt }).from(order).where(where).orderBy(desc(order.createdAt), desc(order.id)).limit(pageSize).offset((page - 1) * pageSize),
+    db.select({ id: order.id, orderNo: order.orderNo, productName: order.productNameSnapshot, skuName: order.productSkuNameSnapshot, quantity: order.quantity, amount: order.amount, currency: order.currency, contactType: order.contactType, contactValue: order.contactValue, seller: order.seller, manualProofStatus: order.manualProofStatus, paymentProvider: order.paymentProvider, paymentProviderNameSnapshot: order.paymentProviderNameSnapshot, paymentChannel: order.paymentChannel, status: order.status, paymentStatus: order.paymentStatus, deliveryType: order.deliveryTypeSnapshot, deliveryStatus: order.deliveryStatus, createdAt: order.createdAt, paidAt: order.paidAt, deliveredAt: order.deliveredAt }).from(order).where(where).orderBy(desc(order.createdAt), desc(order.id)).limit(pageSize).offset((page - 1) * pageSize),
     db.select({ value: count() }).from(order).where(where),
   ]);
   return { orders: orders.map((record) => ({ ...record, skuName: record.skuName?.trim() || null, amount: formatMinor(record.amount, isCurrencyCode(record.currency) ? record.currency : "CNY") })), total: totalRows[0]?.value ?? 0, page, pageSize };
 }
 
 async function internalOnGetAdminOrderDetail(input: { orderId: number }) {
-  const { db } = requireAdmin();
+  const { database, db } = requireAdmin();
+  await ensureManualProofColumns(database);
   const [record] = await db.select().from(order).where(eq(order.id, input.orderId)).limit(1);
   if (!record) appError("ORDER_NOT_FOUND");
   const [deliveries, payments] = await Promise.all([
@@ -222,6 +225,29 @@ async function internalOnGetSellerStats() {
   const bySeller = new Map(rows.map((r) => [r.seller, r]));
   return { sellers: SELLERS.map((seller) => { const r = bySeller.get(seller); return { seller, orders: r?.orders ?? 0, paidOrders: Number(r?.paidOrders ?? 0), paidAmount: formatCnyMinor(Number(r?.paidAmount ?? 0)) }; }) };
 }
+async function internalOnReviewManualProof(input: { orderId: number; approve: boolean; note?: string }) {
+  const { database, runtime, db } = requireAdmin();
+  if (!input || !Number.isInteger(input.orderId) || input.orderId <= 0) appError("ORDER_ID_INVALID");
+  await ensureManualProofColumns(database);
+  const [record] = await db.select({ id: order.id, orderNo: order.orderNo, status: order.status, paymentStatus: order.paymentStatus, paymentProvider: order.paymentProvider, manualProofStatus: order.manualProofStatus })
+    .from(order).where(eq(order.id, input.orderId)).limit(1);
+  if (!record) appError("ORDER_NOT_FOUND");
+  if (record.paymentProvider !== "MANUAL_QR" || record.manualProofStatus !== "PENDING_REVIEW") appError("MANUAL_PROOF_NOT_PENDING");
+  if (record.status !== "PENDING" || record.paymentStatus !== "UNPAID") appError("ORDER_NOT_PAYABLE");
+  const now = new Date();
+  const note = typeof input.note === "string" ? input.note.trim().slice(0, 200) || null : null;
+  if (!input.approve) {
+    await db.update(order).set({ manualProofStatus: "REJECTED", manualProofNote: note, updatedAt: now }).where(eq(order.id, record.id));
+    return { id: record.id, proofStatus: "REJECTED" as const };
+  }
+  await db.update(order).set({ manualProofStatus: "APPROVED", manualProofNote: note, updatedAt: now }).where(eq(order.id, record.id));
+  const attempt = await paymentRepository(database).latestAttempt(record.id);
+  const outcome = await new PaymentFlowService(database, runtime).confirm(record.orderNo, "MANUAL_PROOF_APPROVED", undefined, attempt?.id);
+  if (outcome === "NOT_PAYABLE" || outcome === "PAYMENT_EXCEPTION") appError("ORDER_PAYMENT_EXCEPTION");
+  return { id: record.id, proofStatus: "APPROVED" as const, outcome };
+}
+
+export const onReviewManualProof = telefuncAction(internalOnReviewManualProof);
 export const onGetSellerStats = telefuncAction(internalOnGetSellerStats);
 export const onGetAdminOrders = telefuncAction(internalOnGetAdminOrders);
 export const onGetAdminOrderDetail = telefuncAction(internalOnGetAdminOrderDetail);

@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { getContext } from "telefunc";
 import { createDrizzleDb } from "@/database/drizzle";
 import { order } from "@/database/drizzle/schema";
@@ -8,6 +8,8 @@ import { PaymentFlowService } from "@/server/payment/flow-service";
 import { enforceOrderRequestRateLimit } from "@/server/order/rate-limit";
 import { telefuncAction } from "@/server/telefunc-action";
 import { requireUser, type TelefuncContext } from "@/server/telefunc-context";
+import { normalizeOrderEmail } from "@/lib/local-orders";
+import { ensureManualProofColumns, validateProofImage } from "@/lib/manual-proof";
 
 
 export type PublicOrder = NonNullable<Awaited<ReturnType<PaymentFlowService["query"]>>>;
@@ -91,6 +93,33 @@ async function internalOnQueryOrder(input: {
   return new PaymentFlowService(context.env.DB, context.env, waitUntil).query(input.orderNo, userId, input.email);
 }
 
+async function internalOnSubmitManualProof(input: { orderNo: string; email?: string; imageDataUrl: string }) {
+  const context = getContext<TelefuncContext>();
+  if (!context.env?.DB) appError("DATABASE_UNAVAILABLE");
+  const database = context.env.DB;
+  const userId = context.user?.id ?? null;
+  await enforceOrderRequestRateLimit(database, { action: "SUBMIT_PROOF", userId, clientIp: context.clientIp });
+  const image = validateProofImage(input?.imageDataUrl);
+  if (!image) appError("MANUAL_PROOF_IMAGE_INVALID");
+  const orderNo = String(input?.orderNo ?? "").trim();
+  const email = normalizeOrderEmail(input?.email ?? "");
+  const access = email
+    ? and(isNull(order.ownerUserId), eq(order.contactType, "EMAIL"), eq(order.contactEmailNormalized, email))
+    : userId ? eq(order.ownerUserId, userId) : null;
+  if (!orderNo || !access) appError("ORDER_NOT_FOUND");
+  await ensureManualProofColumns(database);
+  const db = createDrizzleDb(database);
+  const [record] = await db.select({ id: order.id, status: order.status, paymentStatus: order.paymentStatus, paymentProvider: order.paymentProvider })
+    .from(order).where(and(eq(order.orderNo, orderNo), access)).limit(1);
+  if (!record) appError("ORDER_NOT_FOUND");
+  if (record.paymentProvider !== "MANUAL_QR") appError("MANUAL_PROOF_NOT_SUPPORTED");
+  if (record.status !== "PENDING" || record.paymentStatus !== "UNPAID") appError("ORDER_NOT_PAYABLE");
+  const now = new Date();
+  await db.update(order).set({ manualProofImage: image, manualProofStatus: "PENDING_REVIEW", manualProofNote: null, manualProofAt: now, updatedAt: now }).where(eq(order.id, record.id));
+  return { orderNo, proofStatus: "PENDING_REVIEW" as const };
+}
+
+export const onSubmitManualProof = telefuncAction(internalOnSubmitManualProof);
 export const onListAccountOrders = telefuncAction(internalOnListAccountOrders);
 export const onResumeOrderPayment = telefuncAction(internalOnResumeOrderPayment);
 export const onQueryOrder = telefuncAction(internalOnQueryOrder);

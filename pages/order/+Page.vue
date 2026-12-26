@@ -111,6 +111,7 @@
 
 
 
+              <ManualPayment v-if="result.paymentStatus === 'UNPAID' && result.manualPayment" :order-no="result.orderNo" :amount="result.amount" :email="activeQuery?.email" :manual="result.manualPayment" />
               <div v-if="result.deliveries.length" class="min-w-0 border-t pt-6">
                 <p class="mb-3 font-medium">{{ messages.guestOrders.detail.deliveryContents }}</p>
                 <pre class="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/50 p-4 font-mono text-xs leading-6">{{ result.deliveries.join("\n") }}</pre>
@@ -120,7 +121,7 @@
                 <AlertDescription>{{ messages.guestOrders.detail.awaitingDeliveryDescription }}</AlertDescription>
               </Alert>
             </CardContent>
-            <CardFooter v-if="result.paymentStatus === 'UNPAID'" class="justify-end border-t pt-5">
+            <CardFooter v-if="result.paymentStatus === 'UNPAID' && !result.manualPayment" class="justify-end border-t pt-5">
               <Button v-if="isFaceToFacePayment" as-child><a :href="`/checkout?orderNo=${encodeURIComponent(result.orderNo)}`">{{ messages.guestOrders.payment.goToPayment }}</a></Button><Button v-else :disabled="resumingPayment" @click="resumePayment">{{ resumingPayment ? messages.guestOrders.payment.generating : messages.guestOrders.payment.resume }}</Button>
             </CardFooter>
           </Card>
@@ -190,6 +191,7 @@ import { Input } from "@/components/ui/input";
 import { clearAllLocalOrders, deleteLocalOrdersForEmail, getLocalOrderGroups, replaceLocalOrdersForEmail, type LocalOrder } from "@/lib/local-orders";
 import { cacheQrPayment } from "@/lib/payment-utils";
 import CurrencyHint from "@/components/storefront/CurrencyHint.vue";
+import ManualPayment from "@/components/storefront/ManualPayment.vue";
 import { useStorefrontPreferences } from "@/lib/storefront-preferences";
 import { useTurnstile } from "@/lib/use-turnstile";
 import { errorCode } from "@/lib/app-error";
@@ -420,6 +422,7 @@ async function resumePayment() {
       window.location.assign(payment.payment.url);
       return;
     }
+    if (payment.payment?.mode === "manual") { window.location.assign(`/checkout?orderNo=${encodeURIComponent(payment.orderNo)}`); return; }
     if (payment.payment?.mode === "qr") {
       cacheQrPayment(payment);
       window.location.assign(`/checkout?orderNo=${encodeURIComponent(payment.orderNo)}`);

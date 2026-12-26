@@ -7,12 +7,13 @@ import {
   parseBepusdtConfig,
   parseEpayConfig,
   parseHashpayConfig,
+  parseManualQrConfig,
   parsePerpayConfig,
   parseStripeConfig,
   type PaymentProviderConfig,
 } from "@/lib/config-schemas";
 
-export type PaymentProviderKind = "ALIPAY" | "EPAY" | "BEPUSDT" | "STRIPE" | "HASHPAY" | "PERPAY";
+export type PaymentProviderKind = "ALIPAY" | "EPAY" | "BEPUSDT" | "STRIPE" | "HASHPAY" | "PERPAY" | "MANUAL_QR";
 export type PaymentChannel = "web" | "wap" | "face_to_face" | "alipay" | "wxpay" | "qqpay";
 
 
@@ -126,6 +127,18 @@ export const paymentProviderDefinitions: Record<PaymentProviderKind, ProviderDef
     fields: [{ key: "baseUrl", label: "PerPay 地址", type: "url", required: true }, { key: "apiSecret", label: "API Secret", type: "password", required: true, secret: true }, { key: "webhookSecret", label: "Webhook Secret", type: "password", required: true, secret: true }, common.notifyUrl, common.returnUrl],
     defaults: { schemaVersion: 1, baseUrl: "", apiSecret: "", webhookSecret: "", notifyUrl: "", returnUrl: "" },
     parseConfig: parsePerpayConfig, getChannels: () => [], createAdapter: (config) => createProviderAdapter("PERPAY", config), callbackResponse: "json",
+    supportedCurrencies: ["CNY"],
+  },
+  MANUAL_QR: {
+    provider: "MANUAL_QR", title: "手动扫码付款（截图审核）", schemaVersion: 1,
+    fields: [
+      { key: "wechatQrUrl", label: "微信收款码图片 URL（留空用站内默认微信码）", type: "text" },
+      { key: "alipayQrUrl", label: "支付宝收款码图片 URL（留空用站内默认支付宝码）", type: "text" },
+      { key: "instructions", label: "付款说明", type: "textarea" },
+      common.returnUrl,
+    ],
+    defaults: { schemaVersion: 1, wechatQrUrl: "", alipayQrUrl: "", instructions: "扫码付款时备注填写订单号，付款后上传付款截图，审核通过自动发卡。", returnUrl: "" },
+    parseConfig: parseManualQrConfig, getChannels: () => ["wxpay", "alipay"], createAdapter: (config) => createProviderAdapter("MANUAL_QR", config), callbackResponse: "text",
     supportedCurrencies: ["CNY"],
   },
 };

@@ -23,7 +23,8 @@
               <div><dt class="text-xs text-muted-foreground">{{ messages.checkout.paymentStatusLabel }}</dt><dd class="mt-1 font-medium">{{ paymentStatusLabel(order.paymentStatus) }}</dd></div>
             </dl>
             <div v-if="order.paymentStatus === 'UNPAID'" class="grid justify-items-center gap-4 border-t pt-6 text-center">
-              <template v-if="isQrPaymentOrder(order)">
+              <ManualPayment v-if="order.manualPayment" :order-no="order.orderNo" :amount="order.amount" :email="guestEmail" :manual="order.manualPayment" @submitted="refreshOrder" />
+              <template v-else-if="isQrPaymentOrder(order)">
                 <div v-if="isPerpayQrPaymentOrder(order) && payableAmount !== null" class="w-full rounded-xl border-2 border-primary/35 px-5 py-4 text-center shadow-sm" aria-live="polite">
                   <p class="mt-1 text-4xl font-bold tracking-tight text-primary sm:text-5xl">{{ formatCnyMinor(payableAmount) }}<CurrencyHint currency="CNY" /></p>
                   <p class="mt-3 text-sm font-medium leading-6 text-foreground">{{ messages.checkout.exactAmountNotice }}</p>
@@ -51,6 +52,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import PaymentQrCode from "@/components/PaymentQrCode.vue";
+import ManualPayment from "@/components/storefront/ManualPayment.vue";
 import PublicNav from "@/components/storefront/PublicNav.vue";
 import StorefrontBrand from "@/components/storefront/StorefrontBrand.vue";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -91,7 +93,8 @@ async function loadOrder() {
     const record = await runTelefunc(() => onQueryOrder(queryInput()), { notifyError: false });
     if (!record) { error.value = guestEmail.value ? messages.value.checkout.errors.orderNotFound : messages.value.checkout.errors.accountOrderNotFound; return; }
     order.value = record;
-    if (record.paymentStatus === "UNPAID" && isQrPaymentOrder(record)) {
+    if (record.paymentStatus === "UNPAID" && record.manualPayment) startPolling();
+    else if (record.paymentStatus === "UNPAID" && isQrPaymentOrder(record)) {
       try { qrCode.value = sessionStorage.getItem(`payment-qr:${record.orderNo}`) ?? ""; } catch { qrCode.value = ""; }
       try { const stored = Number(sessionStorage.getItem(`payment-payable:${record.orderNo}`)); payableAmount.value = Number.isSafeInteger(stored) && stored > 0 ? stored : null; } catch { payableAmount.value = null; }
       if (!qrCode.value) await resumePayment();

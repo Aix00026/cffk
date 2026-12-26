@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseBepusdtConfig, parseEpayConfig, parseHashpayConfig, parseStripeConfig, parsePerpayConfig } from "@/lib/config-schemas";
+import { parseBepusdtConfig, parseEpayConfig, parseHashpayConfig, parseManualQrConfig, parseStripeConfig, parsePerpayConfig } from "@/lib/config-schemas";
 import { amountToMinor, isCurrencyCode, minorToAmount } from "@/lib/money";
 import { createPerpayAdapter } from "./perpay";
 import { createEpayAdapter } from "./epay";
@@ -161,6 +161,13 @@ export function createProviderAdapter(provider: PaymentProviderKind, config: Rec
     };
   }
   if (provider === "PERPAY") return createPerpayAdapter(parsePerpayConfig(json));
+  if (provider === "MANUAL_QR") {
+    const parsed = parseManualQrConfig(json);
+    return {
+      create: async (input) => ({ mode: "manual" as const, paymentOrderNo: input.orderNo, manual: { alipayQrUrl: parsed.alipayQrUrl, wechatQrUrl: parsed.wechatQrUrl, instructions: parsed.instructions } }),
+      verify: async () => result(provider, { verified: false, status: "PENDING", message: "MANUAL_QR_NO_CALLBACK" }),
+    };
+  }
   const parsed = parseHashpayConfig(json);
   const hashpayCurrency = isCurrencyCode(parsed.currency) ? parsed.currency : "CNY";
   return {

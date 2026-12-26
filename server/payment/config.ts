@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, or } from "drizzle-orm";
 
 import { createDrizzleDb } from "@/database/drizzle";
 import { paymentProvider } from "@/database/drizzle/schema";
@@ -72,7 +72,34 @@ function buildProvider(record: PaymentProviderRecord): EnabledPaymentProvider | 
   };
 }
 
+const manualQrSeededDbs = new WeakSet<object>();
+/** Manual QR payment is the store's default channel: seed one enabled instance
+ * (empty QR URLs = built-in WeChat QR, Alipay placeholder) until an admin edits it. */
+async function ensureManualQrProvider(database: D1Database) {
+  if (manualQrSeededDbs.has(database)) return;
+  const db = createDrizzleDb(database);
+  const [existing] = await db.select({ id: paymentProvider.id }).from(paymentProvider).where(or(eq(paymentProvider.isEnabled, true), eq(paymentProvider.provider, "MANUAL_QR"))).limit(1);
+  if (!existing) {
+    const now = new Date();
+    try {
+      await db.insert(paymentProvider).values({
+        provider: "MANUAL_QR",
+        instanceKey: "manual_qr_default",
+        name: "扫码付款",
+        displayName: "微信/支付宝扫码付款",
+        isEnabled: true,
+        sort: -1,
+        configJson: JSON.stringify({ schemaVersion: 1, wechatQrUrl: "", alipayQrUrl: "", instructions: "扫码付款时备注填写订单号，付款后上传付款截图，审核通过自动发卡。", returnUrl: "/payment-result" }),
+        createdAt: now,
+        updatedAt: now,
+      });
+    } catch { /* concurrent seed */ }
+  }
+  manualQrSeededDbs.add(database);
+}
+
 export async function getEnabledPaymentProviders(database: D1Database): Promise<PublicPaymentProvider[]> {
+  await ensureManualQrProvider(database);
   const db = createDrizzleDb(database);
   const records = await db
     .select()

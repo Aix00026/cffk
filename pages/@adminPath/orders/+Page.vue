@@ -29,6 +29,7 @@
       <template #cell-productName="{ row }"><div class="flex flex-col gap-0.5"><span class="font-medium">{{ row.productName }}</span><span v-if="row.skuName" class="text-xs text-muted-foreground">{{ row.skuName }}</span></div></template>
       <template #cell-quantity="{ value }"><span>{{ value }}</span></template>
       <template #cell-deliveryType="{ value }"><span class="text-sm">{{ deliveryTypeLabel(value) }}</span></template>
+      <template #cell-manualProof="{ row }"><Badge v-if="row.manualProofStatus === 'PENDING_REVIEW'" variant="destructive">待审核截图</Badge><Badge v-else-if="row.manualProofStatus === 'REJECTED'" variant="outline">截图已驳回</Badge><Badge v-else-if="row.manualProofStatus === 'APPROVED'" variant="secondary">截图已通过</Badge><span v-else class="text-sm text-muted-foreground">-</span></template>
       <template #cell-seller="{ value }"><Badge v-if="value" variant="outline">{{ value }}</Badge><span v-else class="text-sm text-muted-foreground">-</span></template>
       <template #cell-contactValue="{ value }"><span class="text-sm text-muted-foreground">{{ value || "-" }}</span></template>
       <template #cell-paymentProviderName="{ row }"><span class="text-sm">{{ row.paymentProviderNameSnapshot || row.paymentProvider }}<span v-if="row.paymentChannel" class="text-xs text-muted-foreground"> · {{ paymentChannelLabel(row.paymentChannel) }}</span></span></template>
@@ -155,6 +156,30 @@
                 </CardContent>
               </Card>
 
+              <Card v-if="detail.order.manualProofImage || detail.order.manualProofStatus" class="gap-0 py-0">
+                <CardHeader class="border-b px-4 py-4 sm:px-5">
+                  <div class="flex items-center justify-between gap-3">
+                    <CardTitle class="text-sm">付款截图审核</CardTitle>
+                    <Badge :variant="detail.order.manualProofStatus === 'PENDING_REVIEW' ? 'destructive' : 'outline'">{{ detail.order.manualProofStatus === 'PENDING_REVIEW' ? '待审核' : detail.order.manualProofStatus === 'APPROVED' ? '已通过' : '已驳回' }}</Badge>
+                  </div>
+                </CardHeader>
+                <CardContent class="grid gap-3 p-4 sm:p-5">
+                  <p class="text-sm">订单号 <span class="font-mono font-bold">{{ detail.order.orderNo }}</span> · 金额 <span class="font-bold">{{ detail.order.amount }}</span></p>
+                  <ul class="grid gap-1 text-sm text-muted-foreground">
+                    <li>☐ 金额与订单金额一致</li>
+                    <li>☐ 状态为支付成功</li>
+                    <li>☐ 支付时间在下单之后</li>
+                    <li>☐ 能看清交易单号，备注为订单号</li>
+                  </ul>
+                  <a v-if="detail.order.manualProofImage" :href="detail.order.manualProofImage" target="_blank" rel="noopener"><img :src="detail.order.manualProofImage" alt="付款截图" class="w-full rounded-md border" /></a>
+                  <p v-if="detail.order.manualProofNote" class="text-sm text-muted-foreground">备注：{{ detail.order.manualProofNote }}</p>
+                  <div v-if="detail.order.manualProofStatus === 'PENDING_REVIEW'" class="flex gap-2">
+                    <Button :disabled="reviewingProof" @click="reviewProof(true)">核对无误，通过并发卡</Button>
+                    <Button variant="destructive" :disabled="reviewingProof" @click="reviewProof(false)">驳回</Button>
+                  </div>
+                </CardContent>
+              </Card>
+
               <Card class="gap-0 py-0">
                 <CardHeader class="border-b px-4 py-4 sm:px-5">
                   <div class="flex items-center justify-between gap-3">
@@ -235,7 +260,7 @@ import { BanIcon, RefreshCwIcon, Trash2Icon } from "@lucide/vue";
 import { toast } from "vue-sonner";
 import { runTelefunc } from "@/lib/telefunc-client";
 import { formatDateInTimezone, useSiteTimezone } from "@/lib/site-timezone";
-import { onCloseAdminOrder, onCloseAllPendingAdminOrders, onDeleteAllClosedAdminOrders, onDeleteClosedAdminOrders, onGetAdminOrderDetail, onGetAdminOrders, onGetSellerStats, onRecordManualDelivery, onReplenishAdminOrder, onRetryAutomaticDelivery } from "@/server/order/admin.telefunc";
+import { onCloseAdminOrder, onCloseAllPendingAdminOrders, onDeleteAllClosedAdminOrders, onDeleteClosedAdminOrders, onGetAdminOrderDetail, onGetAdminOrders, onGetSellerStats, onRecordManualDelivery, onReplenishAdminOrder, onReviewManualProof, onRetryAutomaticDelivery } from "@/server/order/admin.telefunc";
 
 type Order = Awaited<ReturnType<typeof onGetAdminOrders>>["orders"][number];
 const timezone = useSiteTimezone();
@@ -250,7 +275,7 @@ const deliveryContents = computed(() => detail.value?.deliveries.flatMap((item) 
   }
 }) ?? []);
 const columns: AdminTableColumn<Order>[] = [
-  { key: "orderNo", label: "订单" }, { key: "productName", label: "商品" }, { key: "quantity", label: "数量" }, { key: "deliveryType", label: "发货方式" }, { key: "seller", label: "卖家" }, { key: "contactValue", label: "联系方式" }, { key: "paymentProviderName", label: "收款渠道" }, { key: "amount", label: "金额" }, { key: "delivery", label: "发货" }, { key: "status", label: "订单状态" }, { key: "createdAt", label: "创建时间" },
+  { key: "orderNo", label: "订单" }, { key: "productName", label: "商品" }, { key: "quantity", label: "数量" }, { key: "deliveryType", label: "发货方式" }, { key: "seller", label: "卖家" }, { key: "manualProof", label: "付款截图" }, { key: "contactValue", label: "联系方式" }, { key: "paymentProviderName", label: "收款渠道" }, { key: "amount", label: "金额" }, { key: "delivery", label: "发货" }, { key: "status", label: "订单状态" }, { key: "createdAt", label: "创建时间" },
 ];
 const orders = ref<Order[]>([]); const sellerStats = ref<Array<{ seller: string; orders: number; paidOrders: number; paidAmount: string }>>([]); async function loadSellerStats() { try { sellerStats.value = (await runTelefunc(() => onGetSellerStats(), { notifyError: false })).sellers; } catch { /* stats optional */ } } const detail = ref<Detail | null>(null); const detailOpen = ref(false); const loading = ref(false); const delivering = ref(false); const replenishingOrderId = ref<number | null>(null); const replenishDialogOpen = ref(false); const replenishTarget = ref<Order | null>(null); const page = ref(1); const pageSize = ref(10); const total = ref(0); const deliveryOpen = ref(false); const deliveryOrderId = ref<number | null>(null); const deliveryContent = ref("");
 const selectedIds = ref<string[]>([]); const actionDialogOpen = ref(false); const actionBusy = ref(false); const actionMode = ref<"DELETE_SELECTED" | "DELETE_FILTERED" | "CLOSE_PENDING">("DELETE_SELECTED");
@@ -258,6 +283,8 @@ const appliedFilters = ref({ query: "", status: "" as "" | Order["status"], deli
 const filters = reactive<{ query: string; status: "" | Order["status"]; deliveryStatus: "" | Order["deliveryStatus"]; seller: string; startDate: string; endDate: string }>({ query: "", status: "", deliveryStatus: "", seller: "", startDate: "", endDate: "" });
 const dateRange = computed({ get: () => ({ start: filters.startDate, end: filters.endDate }), set: (value: { start: string; end: string }) => { filters.startDate = value.start; filters.endDate = value.end; } });
 async function loadOrders() { void loadSellerStats(); loading.value = true; try { const result = await runTelefunc(() => onGetAdminOrders({ page: page.value, pageSize: pageSize.value, ...(filters.query ? { query: filters.query } : {}), ...(filters.status ? { status: filters.status } : {}), ...(filters.deliveryStatus ? { deliveryStatus: filters.deliveryStatus } : {}), ...(filters.seller ? { seller: filters.seller } : {}), ...(filters.startDate ? { startDate: filters.startDate } : {}), ...(filters.endDate ? { endDate: filters.endDate } : {}) }), { errorMessage: "读取订单失败，请稍后重试。" }); orders.value = result.orders; total.value = result.total; page.value = result.page; selectedIds.value = []; appliedFilters.value = { query: filters.query, status: filters.status, deliveryStatus: filters.deliveryStatus, seller: filters.seller, startDate: filters.startDate, endDate: filters.endDate }; } finally { loading.value = false; } }
+const reviewingProof = ref(false);
+async function reviewProof(approve: boolean) { if (!detail.value || reviewingProof.value) return; const orderId = detail.value.order.id; reviewingProof.value = true; try { await runTelefunc(() => onReviewManualProof({ orderId, approve }), { successMessage: approve ? "审核通过，已自动发卡。" : "已驳回，买家可重新上传截图。" }); await loadOrders(); await showDetail(orderId); } catch { /* toast shown */ } finally { reviewingProof.value = false; } }
 async function showDetail(orderId: number) { detail.value = await runTelefunc(() => onGetAdminOrderDetail({ orderId }), { errorMessage: "读取订单详情失败，请稍后重试。" }); detailOpen.value = true; }
 async function closeOrder(orderId: number) { try { await runTelefunc(() => onCloseAdminOrder({ orderId }), { successMessage: "订单已关闭，已释放预占资源。" }); await loadOrders(); if (detail.value?.order.id === orderId) await showDetail(orderId); } catch { /* runTelefunc already displayed the error toast. */ } }
 function openReplenish(order: Order) { if (replenishingOrderId.value !== null) return; replenishTarget.value = order; replenishDialogOpen.value = true; }
