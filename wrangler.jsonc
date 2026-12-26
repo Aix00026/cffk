@@ -7,6 +7,7 @@
     {
       "binding": "DB",
       "database_name": "cffk_db",
+      "database_id": "248b69b2-a618-46bc-ae50-7779c07f59ca",
       "migrations_dir": "database/migrations"
     }
   ],
