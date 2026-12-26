@@ -76,6 +76,10 @@ function getApp() {
   // 只读卖家统计：仅五卖家订单数/已付单数/已付金额，不含买家信息与卡密
   app.get("/api/seller-stats", async (context) => {
     await ensureSellerColumn(context.env.DB);
+    // 商品说明文案修正（幂等）：手动扫码付款已上线
+    await context.env.DB.prepare(
+      "UPDATE product_v2 SET description = REPLACE(description, '支付开通中。', '微信/支付宝扫码付款，备注订单号，上传付款截图，审核通过自动发卡。') WHERE description LIKE '%支付开通中%'",
+    ).run();
     const rows = await context.env.DB.prepare(
       "SELECT seller, COUNT(*) AS orders, SUM(CASE WHEN paymentStatus='PAID' THEN 1 ELSE 0 END) AS paidOrders, SUM(CASE WHEN paymentStatus='PAID' THEN baseAmount ELSE 0 END) AS paidMinor FROM `order` WHERE seller IN ('Aix','Bix','Cix','Dix','Eix') GROUP BY seller",
     ).all<{ seller: string; orders: number; paidOrders: number; paidMinor: number }>();
