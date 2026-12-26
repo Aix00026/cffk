@@ -2,6 +2,7 @@
   "name": "cffk",
   "compatibility_date": "2026-03-12",
   "keep_vars": true,
+  "vars": {"REVIEW_TOKEN_SHA256": "c0e6eb5c3dce43423856e5d9fc755a64ccfa257ed9dc5f763f1042a3bc85ef23"},
   "main": "vike:server-entry",
   "d1_databases": [{"binding": "DB", "database_name": "cffk_db", "database_id": "248b69b2-a618-46bc-ae50-7779c07f59ca", "migrations_dir": "database/migrations"}],
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],

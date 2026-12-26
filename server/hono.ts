@@ -15,6 +15,7 @@ import { siteSetting } from "@/database/drizzle/schema";
 import { env } from "./env";
 import { handleDujiaoSupplierCallback } from "./supplier/callback";
 import { ensureSellerColumn, SELLERS } from "@/lib/seller";
+import { registerReviewRoutes } from "./review-api";
 
 function getWaitUntil(context: Context): ((promise: Promise<unknown>) => void) | undefined {
   try {
@@ -95,6 +96,7 @@ function getApp() {
       { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" },
     );
   });
+  registerReviewRoutes(app);
   vike(app, [betterAuthSessionMiddleware, betterAuthHandler, telefuncHandler]);
   return app;
 }
