@@ -23,6 +23,7 @@ import { reportUnexpectedServerError } from "@/server/error-handling";
 import { createSupplierOrder } from "@/server/supplier/purchase";
 import { processSupplierOrder } from "@/server/supplier/process";
 import { assertSupplierSkuOrderable } from "@/server/supplier/eligibility";
+import { ensureSellerColumn, normalizeSeller } from "@/lib/seller";
 
 
 const DELIVERY_LEASE_MS = 5 * 60 * 1000;
@@ -48,6 +49,7 @@ export type CreateOrderInput = {
   address?: PaymentAddressInput;
   discountCode?: string;
   allowPendingPayment?: boolean;
+  seller?: string;
 };
 
 export type CreatedOrder = {
@@ -121,6 +123,7 @@ async function resolveAddressSnapshot(db: ReturnType<typeof createDrizzleDb>, in
 
 
 export async function createOrder(database: D1Database, input: CreateOrderInput, ownerUserId: string | null): Promise<CreatedOrder> {
+  await ensureSellerColumn(database);
   const db = createDrizzleDb(database);
   const productId = positiveInteger(input.productId, "PRODUCT_ID");
   const requestedQuantity = positiveInteger(input.quantity, "QUANTITY");
@@ -180,9 +183,9 @@ export async function createOrder(database: D1Database, input: CreateOrderInput,
   const productNameSnapshot = localizeContentText(item.name, productTranslations, input.locale, "name") ?? item.name;
   const productSkuNameSnapshot = localizeContentText(sku.name, readContentTranslations(sku.translationsJson, SKU_TRANSLATION_FIELDS), input.locale, "name") ?? sku.name;
   const statements: D1PreparedStatement[] = [
-    database.prepare("INSERT INTO `order` (orderNo, ownerUserId, productId, productSkuId, productNameSnapshot, productSkuNameSnapshot, unitPrice, quantity, amount, currency, exchangeRate, baseAmount, contactType, contactValue, contactEmailNormalized, buyerNote, customFieldsJson, paymentProviderId, paymentProviderNameSnapshot, locale, addressSnapshotJson, paymentProvider, paymentChannel, fulfillmentSourceSnapshot, deliveryTypeSnapshot, fixedDeliveryContentSnapshot, physicalStockReserved, discountCodeId, discountCodeStr, originalAmount, discountAmount, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(
+    database.prepare("INSERT INTO `order` (orderNo, ownerUserId, productId, productSkuId, productNameSnapshot, productSkuNameSnapshot, unitPrice, quantity, amount, currency, exchangeRate, baseAmount, contactType, contactValue, contactEmailNormalized, buyerNote, seller, customFieldsJson, paymentProviderId, paymentProviderNameSnapshot, locale, addressSnapshotJson, paymentProvider, paymentChannel, fulfillmentSourceSnapshot, deliveryTypeSnapshot, fixedDeliveryContentSnapshot, physicalStockReserved, discountCodeId, discountCodeStr, originalAmount, discountAmount, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, , ?)").bind(
       orderNo, ownerUserId, item.id, sku.id, productNameSnapshot, productSkuNameSnapshot, unitPrice, quantity, amount, currency, exchangeRate, baseAmount, input.contactType, contactValue,
-      input.contactType === "EMAIL" ? normalizeOrderEmail(contactValue) : null, input.buyerNote?.trim() || null,
+      input.contactType === "EMAIL" ? normalizeOrderEmail(contactValue) : null, input.buyerNote?.trim() || null, normalizeSeller(input.seller),
       customFieldsSnapshotJson,
       input.paymentProviderId ?? null,
       input.paymentProviderNameSnapshot?.trim() || null,

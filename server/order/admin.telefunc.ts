@@ -1,5 +1,5 @@
 import { telefuncAction } from "@/server/telefunc-action";
-import { and, asc, count, desc, eq, gte, isNull, like, lt, lte, ne, notInArray, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, isNull, like, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { order, orderDelivery, paymentLog, supplierOrder } from "@/database/drizzle/schema";
 import { appError } from "@/lib/app-error";
 import { formatCnyMinor, formatMinor, isCurrencyCode } from "@/lib/money";
@@ -11,6 +11,7 @@ import { requireAdmin } from "@/server/telefunc-context";
 import type { AddressSnapshot } from "@/server/payment/types";
 import { closePendingOrder, deliverPaidOrder } from "./service";
 import { deleteClosedOrders } from "./delete";
+import { ensureSellerColumn, normalizeSeller, SELLERS } from "@/lib/seller";
 import { PaymentFlowService } from "@/server/payment/flow-service";
 import { paymentRepository } from "@/server/payment/repository";
 import { createSupplierOrder } from "@/server/supplier/purchase";
@@ -32,14 +33,17 @@ function parseAddressSnapshot(value: string | null): AddressSnapshot | null {
   }
 }
 
-async function internalOnGetAdminOrders(input?: { query?: string; status?: OrderStatus; deliveryStatus?: DeliveryStatus; startDate?: string; endDate?: string; page?: number; pageSize?: number }) {
+async function internalOnGetAdminOrders(input?: { query?: string; status?: OrderStatus; deliveryStatus?: DeliveryStatus; seller?: string; startDate?: string; endDate?: string; page?: number; pageSize?: number }) {
   const { database, db } = requireAdmin();
+  await ensureSellerColumn(database);
   const page = Math.max(1, Math.floor(input?.page ?? 1));
   const pageSize = Math.min(100, Math.max(10, Math.floor(input?.pageSize ?? 20)));
   const conditions = [];
   if (input?.query?.trim()) conditions.push(like(order.orderNo, `%${input.query.trim()}%`));
   if (input?.status) conditions.push(eq(order.status, input.status));
   if (input?.deliveryStatus) conditions.push(eq(order.deliveryStatus, input.deliveryStatus));
+  const sellerFilter = normalizeSeller(input?.seller);
+  if (sellerFilter) conditions.push(eq(order.seller, sellerFilter));
   if (input?.startDate || input?.endDate) {
     const timezone = (await getSiteSettings(database)).timezone;
     if (input.startDate) conditions.push(gte(order.createdAt, dateBoundaryInTimezone(input.startDate, timezone)));
@@ -47,7 +51,7 @@ async function internalOnGetAdminOrders(input?: { query?: string; status?: Order
   }
   const where = conditions.length ? and(...conditions) : undefined;
   const [orders, totalRows] = await Promise.all([
-    db.select({ id: order.id, orderNo: order.orderNo, productName: order.productNameSnapshot, skuName: order.productSkuNameSnapshot, quantity: order.quantity, amount: order.amount, currency: order.currency, contactType: order.contactType, contactValue: order.contactValue, paymentProvider: order.paymentProvider, paymentProviderNameSnapshot: order.paymentProviderNameSnapshot, paymentChannel: order.paymentChannel, status: order.status, paymentStatus: order.paymentStatus, deliveryType: order.deliveryTypeSnapshot, deliveryStatus: order.deliveryStatus, createdAt: order.createdAt, paidAt: order.paidAt, deliveredAt: order.deliveredAt }).from(order).where(where).orderBy(desc(order.createdAt), desc(order.id)).limit(pageSize).offset((page - 1) * pageSize),
+    db.select({ id: order.id, orderNo: order.orderNo, productName: order.productNameSnapshot, skuName: order.productSkuNameSnapshot, quantity: order.quantity, amount: order.amount, currency: order.currency, contactType: order.contactType, contactValue: order.contactValue, seller: order.seller, paymentProvider: order.paymentProvider, paymentProviderNameSnapshot: order.paymentProviderNameSnapshot, paymentChannel: order.paymentChannel, status: order.status, paymentStatus: order.paymentStatus, deliveryType: order.deliveryTypeSnapshot, deliveryStatus: order.deliveryStatus, createdAt: order.createdAt, paidAt: order.paidAt, deliveredAt: order.deliveredAt }).from(order).where(where).orderBy(desc(order.createdAt), desc(order.id)).limit(pageSize).offset((page - 1) * pageSize),
     db.select({ value: count() }).from(order).where(where),
   ]);
   return { orders: orders.map((record) => ({ ...record, skuName: record.skuName?.trim() || null, amount: formatMinor(record.amount, isCurrencyCode(record.currency) ? record.currency : "CNY") })), total: totalRows[0]?.value ?? 0, page, pageSize };
@@ -210,6 +214,15 @@ async function internalOnRecordManualDelivery(input: { orderId: number; content:
   return { ...record, deliveryStatus: input.failed ? "FAILED" as const : "DELIVERED" as const };
 }
 
+
+async function internalOnGetSellerStats() {
+  const { database, db } = requireAdmin();
+  await ensureSellerColumn(database);
+  const rows = await db.select({ seller: order.seller, orders: count(), paidOrders: sql<number>`sum(case when ${order.paymentStatus} = 'PAID' then 1 else 0 end)`, paidAmount: sql<number>`sum(case when ${order.paymentStatus} = 'PAID' then ${order.baseAmount} else 0 end)` }).from(order).groupBy(order.seller);
+  const bySeller = new Map(rows.map((r) => [r.seller, r]));
+  return { sellers: SELLERS.map((seller) => { const r = bySeller.get(seller); return { seller, orders: r?.orders ?? 0, paidOrders: Number(r?.paidOrders ?? 0), paidAmount: formatCnyMinor(Number(r?.paidAmount ?? 0)) }; }) };
+}
+export const onGetSellerStats = telefuncAction(internalOnGetSellerStats);
 export const onGetAdminOrders = telefuncAction(internalOnGetAdminOrders);
 export const onGetAdminOrderDetail = telefuncAction(internalOnGetAdminOrderDetail);
 export const onCloseAdminOrder = telefuncAction(internalOnCloseAdminOrder);

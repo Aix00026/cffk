@@ -1,6 +1,9 @@
 <template>
   <section class="flex w-full flex-col gap-6">
     <AdminPageHeader />
+    <div v-if="sellerStats.length" class="grid grid-cols-2 gap-3 md:grid-cols-5">
+      <Card v-for="s in sellerStats" :key="s.seller"><CardHeader class="pb-2"><CardTitle class="text-sm">{{ s.seller }} 卖家</CardTitle></CardHeader><CardContent class="text-sm text-muted-foreground">订单 {{ s.orders }} 单 · 已付 {{ s.paidOrders }} 单<br />已付金额 ¥{{ s.paidAmount }}</CardContent></Card>
+    </div>
 
 
     <AdminDataTable :columns="columns" :rows="orders" row-key="id" empty-text="没有符合条件的订单。" selectable :selected-keys="selectedIds" :row-selectable="selectableOrder" @update:selected-keys="selectedIds = $event">
@@ -9,6 +12,7 @@
           <Input v-model="filters.query" class="h-8 w-56" placeholder="按订单号搜索" @keyup.enter="resetAndLoad" />
           <Select :model-value="filters.status || 'ALL'" @update:model-value="filters.status = $event === 'ALL' ? '' : $event as Order['status']"><SelectTrigger size="sm" class="w-36 shrink-0"><SelectValue placeholder="全部订单状态" /></SelectTrigger><SelectContent><SelectItem value="ALL">全部订单状态</SelectItem><SelectItem value="PENDING">待支付</SelectItem><SelectItem value="PAID">已支付</SelectItem><SelectItem value="DELIVERED">已完成</SelectItem><SelectItem value="CLOSED">已关闭</SelectItem><SelectItem value="FAILED">发货失败</SelectItem></SelectContent></Select>
           <Select :model-value="filters.deliveryStatus || 'ALL'" @update:model-value="filters.deliveryStatus = $event === 'ALL' ? '' : $event as Order['deliveryStatus']"><SelectTrigger size="sm" class="w-36 shrink-0"><SelectValue placeholder="全部发货状态" /></SelectTrigger><SelectContent><SelectItem value="ALL">全部发货状态</SelectItem><SelectItem value="NOT_DELIVERED">未发货</SelectItem><SelectItem value="DELIVERING">发货中</SelectItem><SelectItem value="DELIVERED">已发货</SelectItem><SelectItem value="FAILED">发货失败</SelectItem></SelectContent></Select>
+          <Select :model-value="filters.seller || 'ALL'" @update:model-value="filters.seller = $event === 'ALL' ? '' : $event as string"><SelectTrigger size="sm" class="w-32 shrink-0"><SelectValue placeholder="全部卖家" /></SelectTrigger><SelectContent><SelectItem value="ALL">全部卖家</SelectItem><SelectItem v-for="s in ['Aix','Bix','Cix','Dix','Eix']" :key="s" :value="s">{{ s }}</SelectItem></SelectContent></Select>
           <div class="w-64 shrink-0"><DateRangePicker v-model="dateRange" /></div>
           <Button size="sm" @click="resetAndLoad">查询</Button>
           <Button variant="outline" size="sm" @click="resetFilters">重置</Button>
@@ -25,6 +29,7 @@
       <template #cell-productName="{ row }"><div class="flex flex-col gap-0.5"><span class="font-medium">{{ row.productName }}</span><span v-if="row.skuName" class="text-xs text-muted-foreground">{{ row.skuName }}</span></div></template>
       <template #cell-quantity="{ value }"><span>{{ value }}</span></template>
       <template #cell-deliveryType="{ value }"><span class="text-sm">{{ deliveryTypeLabel(value) }}</span></template>
+      <template #cell-seller="{ value }"><Badge v-if="value" variant="outline">{{ value }}</Badge><span v-else class="text-sm text-muted-foreground">-</span></template>
       <template #cell-contactValue="{ value }"><span class="text-sm text-muted-foreground">{{ value || "-" }}</span></template>
       <template #cell-paymentProviderName="{ row }"><span class="text-sm">{{ row.paymentProviderNameSnapshot || row.paymentProvider }}<span v-if="row.paymentChannel" class="text-xs text-muted-foreground"> · {{ paymentChannelLabel(row.paymentChannel) }}</span></span></template>
       <template #cell-amount="{ row }">{{ row.amount }}</template>
@@ -230,7 +235,7 @@ import { BanIcon, RefreshCwIcon, Trash2Icon } from "@lucide/vue";
 import { toast } from "vue-sonner";
 import { runTelefunc } from "@/lib/telefunc-client";
 import { formatDateInTimezone, useSiteTimezone } from "@/lib/site-timezone";
-import { onCloseAdminOrder, onCloseAllPendingAdminOrders, onDeleteAllClosedAdminOrders, onDeleteClosedAdminOrders, onGetAdminOrderDetail, onGetAdminOrders, onRecordManualDelivery, onReplenishAdminOrder, onRetryAutomaticDelivery } from "@/server/order/admin.telefunc";
+import { onCloseAdminOrder, onCloseAllPendingAdminOrders, onDeleteAllClosedAdminOrders, onDeleteClosedAdminOrders, onGetAdminOrderDetail, onGetAdminOrders, onGetSellerStats, onRecordManualDelivery, onReplenishAdminOrder, onRetryAutomaticDelivery } from "@/server/order/admin.telefunc";
 
 type Order = Awaited<ReturnType<typeof onGetAdminOrders>>["orders"][number];
 const timezone = useSiteTimezone();
@@ -245,14 +250,14 @@ const deliveryContents = computed(() => detail.value?.deliveries.flatMap((item) 
   }
 }) ?? []);
 const columns: AdminTableColumn<Order>[] = [
-  { key: "orderNo", label: "订单" }, { key: "productName", label: "商品" }, { key: "quantity", label: "数量" }, { key: "deliveryType", label: "发货方式" }, { key: "contactValue", label: "联系方式" }, { key: "paymentProviderName", label: "收款渠道" }, { key: "amount", label: "金额" }, { key: "delivery", label: "发货" }, { key: "status", label: "订单状态" }, { key: "createdAt", label: "创建时间" },
+  { key: "orderNo", label: "订单" }, { key: "productName", label: "商品" }, { key: "quantity", label: "数量" }, { key: "deliveryType", label: "发货方式" }, { key: "seller", label: "卖家" }, { key: "contactValue", label: "联系方式" }, { key: "paymentProviderName", label: "收款渠道" }, { key: "amount", label: "金额" }, { key: "delivery", label: "发货" }, { key: "status", label: "订单状态" }, { key: "createdAt", label: "创建时间" },
 ];
-const orders = ref<Order[]>([]); const detail = ref<Detail | null>(null); const detailOpen = ref(false); const loading = ref(false); const delivering = ref(false); const replenishingOrderId = ref<number | null>(null); const replenishDialogOpen = ref(false); const replenishTarget = ref<Order | null>(null); const page = ref(1); const pageSize = ref(10); const total = ref(0); const deliveryOpen = ref(false); const deliveryOrderId = ref<number | null>(null); const deliveryContent = ref("");
+const orders = ref<Order[]>([]); const sellerStats = ref<Array<{ seller: string; orders: number; paidOrders: number; paidAmount: string }>>([]); async function loadSellerStats() { try { sellerStats.value = (await runTelefunc(() => onGetSellerStats(), { notifyError: false })).sellers; } catch { /* stats optional */ } } const detail = ref<Detail | null>(null); const detailOpen = ref(false); const loading = ref(false); const delivering = ref(false); const replenishingOrderId = ref<number | null>(null); const replenishDialogOpen = ref(false); const replenishTarget = ref<Order | null>(null); const page = ref(1); const pageSize = ref(10); const total = ref(0); const deliveryOpen = ref(false); const deliveryOrderId = ref<number | null>(null); const deliveryContent = ref("");
 const selectedIds = ref<string[]>([]); const actionDialogOpen = ref(false); const actionBusy = ref(false); const actionMode = ref<"DELETE_SELECTED" | "DELETE_FILTERED" | "CLOSE_PENDING">("DELETE_SELECTED");
-const appliedFilters = ref({ query: "", status: "" as "" | Order["status"], deliveryStatus: "" as "" | Order["deliveryStatus"], startDate: "", endDate: "" });
-const filters = reactive<{ query: string; status: "" | Order["status"]; deliveryStatus: "" | Order["deliveryStatus"]; startDate: string; endDate: string }>({ query: "", status: "", deliveryStatus: "", startDate: "", endDate: "" });
+const appliedFilters = ref({ query: "", status: "" as "" | Order["status"], deliveryStatus: "" as "" | Order["deliveryStatus"], seller: "", startDate: "", endDate: "" });
+const filters = reactive<{ query: string; status: "" | Order["status"]; deliveryStatus: "" | Order["deliveryStatus"]; seller: string; startDate: string; endDate: string }>({ query: "", status: "", deliveryStatus: "", seller: "", startDate: "", endDate: "" });
 const dateRange = computed({ get: () => ({ start: filters.startDate, end: filters.endDate }), set: (value: { start: string; end: string }) => { filters.startDate = value.start; filters.endDate = value.end; } });
-async function loadOrders() { loading.value = true; try { const result = await runTelefunc(() => onGetAdminOrders({ page: page.value, pageSize: pageSize.value, ...(filters.query ? { query: filters.query } : {}), ...(filters.status ? { status: filters.status } : {}), ...(filters.deliveryStatus ? { deliveryStatus: filters.deliveryStatus } : {}), ...(filters.startDate ? { startDate: filters.startDate } : {}), ...(filters.endDate ? { endDate: filters.endDate } : {}) }), { errorMessage: "读取订单失败，请稍后重试。" }); orders.value = result.orders; total.value = result.total; page.value = result.page; selectedIds.value = []; appliedFilters.value = { query: filters.query, status: filters.status, deliveryStatus: filters.deliveryStatus, startDate: filters.startDate, endDate: filters.endDate }; } finally { loading.value = false; } }
+async function loadOrders() { void loadSellerStats(); loading.value = true; try { const result = await runTelefunc(() => onGetAdminOrders({ page: page.value, pageSize: pageSize.value, ...(filters.query ? { query: filters.query } : {}), ...(filters.status ? { status: filters.status } : {}), ...(filters.deliveryStatus ? { deliveryStatus: filters.deliveryStatus } : {}), ...(filters.seller ? { seller: filters.seller } : {}), ...(filters.startDate ? { startDate: filters.startDate } : {}), ...(filters.endDate ? { endDate: filters.endDate } : {}) }), { errorMessage: "读取订单失败，请稍后重试。" }); orders.value = result.orders; total.value = result.total; page.value = result.page; selectedIds.value = []; appliedFilters.value = { query: filters.query, status: filters.status, deliveryStatus: filters.deliveryStatus, seller: filters.seller, startDate: filters.startDate, endDate: filters.endDate }; } finally { loading.value = false; } }
 async function showDetail(orderId: number) { detail.value = await runTelefunc(() => onGetAdminOrderDetail({ orderId }), { errorMessage: "读取订单详情失败，请稍后重试。" }); detailOpen.value = true; }
 async function closeOrder(orderId: number) { try { await runTelefunc(() => onCloseAdminOrder({ orderId }), { successMessage: "订单已关闭，已释放预占资源。" }); await loadOrders(); if (detail.value?.order.id === orderId) await showDetail(orderId); } catch { /* runTelefunc already displayed the error toast. */ } }
 function openReplenish(order: Order) { if (replenishingOrderId.value !== null) return; replenishTarget.value = order; replenishDialogOpen.value = true; }
@@ -321,7 +326,7 @@ async function closePendingOrders() {
   } catch { /* runTelefunc already displayed the error toast. */ } finally { actionBusy.value = false; }
 }
 async function confirmAction() { if (actionMode.value === "DELETE_SELECTED") await deleteSelectedOrders(); else if (actionMode.value === "DELETE_FILTERED") await deleteFilteredOrders(); else await closePendingOrders(); }
-function resetFilters() { Object.assign(filters, { query: "", status: "", deliveryStatus: "", startDate: "", endDate: "" }); resetAndLoad(); }
+function resetFilters() { Object.assign(filters, { query: "", status: "", deliveryStatus: "", seller: "", startDate: "", endDate: "" }); resetAndLoad(); }
 function changePage(value: number) { page.value = value; void loadOrders(); }
 function changePageSize(value: number) { pageSize.value = value; page.value = 1; void loadOrders(); }
 
