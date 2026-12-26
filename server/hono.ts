@@ -14,6 +14,7 @@ import { createDrizzleDb } from "@/database/drizzle";
 import { siteSetting } from "@/database/drizzle/schema";
 import { env } from "./env";
 import { handleDujiaoSupplierCallback } from "./supplier/callback";
+import { ensureSellerColumn, SELLERS } from "@/lib/seller";
 
 function getWaitUntil(context: Context): ((promise: Promise<unknown>) => void) | undefined {
   try {
@@ -71,6 +72,24 @@ function getApp() {
       .where(eq(siteSetting.id, 1))
       .limit(1);
     return context.json({ enabled: true, siteKey: config.siteKey, checkoutEnabled: record?.checkoutEnabled === true });
+  });
+  // 只读卖家统计：仅五卖家订单数/已付单数/已付金额，不含买家信息与卡密
+  app.get("/api/seller-stats", async (context) => {
+    await ensureSellerColumn(context.env.DB);
+    const rows = await context.env.DB.prepare(
+      "SELECT seller, COUNT(*) AS orders, SUM(CASE WHEN paymentStatus='PAID' THEN 1 ELSE 0 END) AS paidOrders, SUM(CASE WHEN paymentStatus='PAID' THEN baseAmount ELSE 0 END) AS paidMinor FROM `order` WHERE seller IN ('Aix','Bix','Cix','Dix','Eix') GROUP BY seller",
+    ).all<{ seller: string; orders: number; paidOrders: number; paidMinor: number }>();
+    const bySeller = new Map(rows.results.map((r) => [r.seller, r]));
+    const sellers = SELLERS.map((seller) => {
+      const r = bySeller.get(seller);
+      const paidMinor = Number(r?.paidMinor ?? 0);
+      return { seller, orders: Number(r?.orders ?? 0), paidOrders: Number(r?.paidOrders ?? 0), paidAmount: paidMinor / 100 };
+    });
+    return context.json(
+      { sellers, totals: { orders: sellers.reduce((a, s) => a + s.orders, 0), paidOrders: sellers.reduce((a, s) => a + s.paidOrders, 0), paidAmount: sellers.reduce((a, s) => a + s.paidAmount, 0) }, currency: "CNY" },
+      200,
+      { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" },
+    );
   });
   vike(app, [betterAuthSessionMiddleware, betterAuthHandler, telefuncHandler]);
   return app;
